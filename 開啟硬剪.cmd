@@ -1,7 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
 chcp 65001 >nul
-title 映剪工作室
+title 硬剪
 pushd "%~dp0"
 if errorlevel 1 exit /b 1
 set "STUDIO_PY="
@@ -13,7 +13,7 @@ py -3 -c "import sys; sys.exit(sys.version_info < (3, 9))" >nul 2>&1
 if not errorlevel 1 goto launch_py
 python -c "import sys; sys.exit(sys.version_info < (3, 9))" >nul 2>&1
 if not errorlevel 1 goto launch_python
-echo 請先安裝 Windows 版 Python 3.9 或更新版本，再開啟映剪工作室。
+echo 請先安裝 Windows 版 Python 3.9 或更新版本，再開啟硬剪。
 pause
 popd
 exit /b 1

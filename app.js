@@ -42,7 +42,7 @@
 
   if (location.protocol === "file:") {
     for (const id of ["fileInput", "importBtn", "emptyImportBtn"]) byId(id).disabled = true;
-    announce("請關閉此頁，並從資料夾雙擊『開啟映剪工作室.cmd』。", true);
+    announce("請關閉此頁，並從資料夾雙擊『開啟硬剪.cmd』。", true);
     return;
   }
 

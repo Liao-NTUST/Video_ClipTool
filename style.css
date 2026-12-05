@@ -30,7 +30,6 @@ h1, h2, h3, p { margin: 0; }
 .topbar-inner, main { max-width: 1440px; width: calc(100% - clamp(32px, 6.6vw, 104px)); margin-inline: auto; }
 .topbar-inner { min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 .brand { display: inline-flex; align-items: center; gap: 11px; font-size: 20px; letter-spacing: .035em; font-weight: 850; white-space: nowrap; }
-.brand-light { font-weight: 600; }
 .brand-mark { width: 36px; height: 36px; border-radius: 10px; background: var(--accent); color: #35251f; display: flex; align-items: center; justify-content: center; gap: 2.7px; overflow: hidden; }
 .brand-mark i { display: block; width: 4.5px; height: 16px; background: currentColor; transform: skew(-19deg); border-radius: 1px; }
 .brand-mark i:first-child { height: 10px; align-self: center; margin-top: 6px; }

@@ -21,7 +21,7 @@ Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object Windows.Forms.Form
 $dialog = New-Object Windows.Forms.SaveFileDialog
 try {
-    $owner.Text = '映剪工作室'
+    $owner.Text = '硬剪'
     $owner.ShowInTaskbar = $false
     $owner.FormBorderStyle = 'None'
     $owner.StartPosition = 'CenterScreen'

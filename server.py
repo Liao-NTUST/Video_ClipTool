@@ -1,4 +1,4 @@
-"""映剪工作室的本機 HTTP 服務。僅監聽回送位址。"""
+"""硬剪的本機 HTTP 服務。僅監聽回送位址。"""
 import json
 import math
 import os
@@ -102,7 +102,7 @@ class Studio(ThreadingHTTPServer):
             if target is None:
                 return {"cancelled": True}
             if self.stopping.is_set():
-                raise RequestError(503, "工作室正在關閉，請重新開啟後再匯出。")
+                raise RequestError(503, "硬剪正在關閉，請重新開啟後再匯出。")
             job_id = self.start_job(clip, settings, target)
             return {"job": job_id, "filename": target.path.name}
         finally:
@@ -362,10 +362,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != studio.origin.removeprefix("http://"):
             raise RequestError(403, "此工具僅接受本機連線。")
         if self.headers.get("Origin") not in (None, studio.origin):
-            raise RequestError(403, "請從映剪工作室操作。")
+            raise RequestError(403, "請從硬剪操作。")
         path = urlsplit(self.path).path
         if not path.startswith(studio.base):
-            raise RequestError(404, "請從啟動器開啟映剪工作室。")
+            raise RequestError(404, "請從啟動器開啟硬剪。")
         route = path[len(studio.base):]
         get = self.command in ("HEAD", "GET")
         if get and (not route or route in ASSETS):
@@ -445,7 +445,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="yingjian-") as work:
         with Studio(Path(work)) as studio:
             url = studio.origin + studio.base
-            print("映剪工作室已啟動。請保留這個視窗，結束時按 Ctrl+C。", flush=True)
+            print("硬剪已啟動。請保留這個視窗，結束時按 Ctrl+C。", flush=True)
             print(url, flush=True)
             if "--no-browser" not in sys.argv:
                 webbrowser.open(url)
