@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>映剪工作室｜影片剪輯</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="editing.js" defer></script>
+  <script src="crop-editor.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 3v13a2 2 0 0 0 2 2h13M3 6h13a2 2 0 0 1 2 2v13M15 9l5-5"/></symbol>
+      <symbol id="i-import" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v1M3.5 10h17a1 1 0 0 1 1 1.3l-2 7a2 2 0 0 1-2 1.5h-12a2 2 0 0 1-2-1.7L2.5 11a1 1 0 0 1 1-1Z"/></symbol>
+      <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+      <symbol id="i-preview" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h9m4 0h3"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+      <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.3 8.2 12 12M8.3 15.8 20.3 3.8"/></symbol>
+      <symbol id="i-left" viewBox="0 0 24 24"><path d="M3 10a8 8 0 1 1 1.9 7.7M3 4v6h6"/></symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="M21 10A8 8 0 1 0 19.1 17.7M21 4v6h-6"/></symbol>
+      <symbol id="i-horizontal" viewBox="0 0 24 24"><path d="M12 3v2m0 3v2m0 4v2m0 3v2M8 5 2 18h6zm8 0 6 13h-6z"/></symbol>
+      <symbol id="i-vertical" viewBox="0 0 24 24"><path d="M3 12h2m3 0h2m4 0h2m3 0h2M5 8l13-6v6zm0 8 13 6v-6z"/></symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="m11 4-6 5H2v6h3l6 5zM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+      <symbol id="i-muted" viewBox="0 0 24 24"><path d="m11 4-6 5H2v6h3l6 5zM16 9l6 6m0-6-6 6"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4a1 1 0 0 1 1.6-.8l13 8a1 1 0 0 1 0 1.6l-13 8A1 1 0 0 1 6 20z"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 4h5v16H5zm9 0h5v16h-5z"/></symbol>
+      <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4m-4 8h4M17 8h4m-4 8h4M7 12h10"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+      <symbol id="i-in" viewBox="0 0 24 24"><path d="M6 4v16m4-8h10m-4-4 4 4-4 4"/></symbol>
+      <symbol id="i-out" viewBox="0 0 24 24"><path d="M18 4v16M4 12h10m-4-4 4 4-4 4"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="m9 4-6 6 6 6M3 10h11a6 6 0 0 1 6 6v3"/></symbol>
+      <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 4 6 6-6 6m6-6H10a6 6 0 0 0-6 6v3"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6m4-6v6"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>映剪<span class="brand-light">工作室</span></span>
+      </div>
+      <div class="actions">
+        <input id="fileInput" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mts,.m2ts,.wmv,.mpg,.mpeg,.ts,.3gp,.flv,.ogv" hidden>
+        <button class="button secondary" id="importBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-import"/></svg>匯入影片</button>
+        <button class="button primary" id="exportBtn" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-export"/></svg>匯出影片</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-heading">
+      <h1>剪輯工作台</h1><p id="status" role="status" aria-live="polite" aria-atomic="true"></p>
+      <div class="history-controls" role="group" aria-label="編輯紀錄">
+        <button type="button" id="undoBtn" class="history-button" title="復原（Ctrl+Z）" aria-keyshortcuts="Control+Z" disabled><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>復原</button>
+        <button type="button" id="redoBtn" class="history-button" title="重做（Ctrl+Y 或 Ctrl+Shift+Z）" aria-keyshortcuts="Control+Y Control+Shift+Z" disabled><svg class="icon" aria-hidden="true"><use href="#i-redo"/></svg>重做</button>
+      </div>
+    </div>
+    <div class="workspace">
+      <section class="panel preview-panel" aria-labelledby="previewHeading">
+        <header class="panel-head">
+          <h2 id="previewHeading"><span class="preview-heading-normal"><svg class="icon" aria-hidden="true"><use href="#i-preview"/></svg>影片預覽</span><span class="preview-heading-crop"><svg class="icon" aria-hidden="true"><use href="#i-crop"/></svg>調整裁切框</span></h2>
+          <div class="media-info"><strong id="fileName">尚未匯入影片</strong><span id="sourceInfo">來源影片</span></div>
+        </header>
+        <div id="dropZone">
+          <div id="videoFrame">
+            <div id="cropViewport">
+              <video id="video" playsinline preload="auto" aria-label="編輯預覽" hidden></video>
+              <div id="titleOverlay" class="video-text" aria-hidden="true" hidden></div>
+              <div id="subtitleOverlay" class="video-text" aria-hidden="true" hidden></div>
+              <div id="cropEditorLayer" hidden>
+                <div id="cropSelection" role="group" tabindex="0" aria-label="裁切範圍，方向鍵移動" aria-describedby="cropGestureHelp">
+                  <button type="button" class="crop-handle" data-handle="nw" aria-label="調整左上角"></button>
+                  <button type="button" class="crop-handle" data-handle="n" aria-label="調整上邊"></button>
+                  <button type="button" class="crop-handle" data-handle="ne" aria-label="調整右上角"></button>
+                  <button type="button" class="crop-handle" data-handle="e" aria-label="調整右邊"></button>
+                  <button type="button" class="crop-handle" data-handle="se" aria-label="調整右下角"></button>
+                  <button type="button" class="crop-handle" data-handle="s" aria-label="調整下邊"></button>
+                  <button type="button" class="crop-handle" data-handle="sw" aria-label="調整左下角"></button>
+                  <button type="button" class="crop-handle" data-handle="w" aria-label="調整左邊"></button>
+                </div>
+              </div>
+            </div>
+            <div id="emptyState">
+              <div class="frame-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <div class="film-art" aria-hidden="true">
+                <div class="film-shadow"></div>
+                <div class="film-strip"><div class="stills"><i></i><i></i><i></i></div></div>
+              </div>
+              <h3>拖曳影片到這裡</h3>
+              <p>或從電腦中選擇一支影片開始剪輯</p>
+              <button id="emptyImportBtn" class="import-inline" type="button"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>選擇影片</button>
+            </div>
+          </div>
+        </div>
+        <div id="cropEditorToolbar" role="group" aria-label="裁切框設定" hidden>
+          <div class="crop-draft-settings">
+            <label for="draftCropRatio">比例</label>
+            <select id="draftCropRatio"><option value="original">原始比例</option><option value="free">自由比例</option><option value="16:9">16:9　橫式</option><option value="9:16">9:16　直式</option><option value="1:1">1:1　正方形</option><option value="4:3">4:3　橫式</option></select>
+            <output id="cropSizeLabel" class="time" aria-label="裁切尺寸"></output>
+          </div>
+          <div class="crop-draft-actions">
+            <button type="button" id="resetCropBtn" class="text-action">重設裁切框</button>
+            <button type="button" id="cancelCropBtn" class="button secondary">取消</button>
+            <button type="button" id="applyCropBtn" class="button primary">套用裁切</button>
+          </div>
+          <p id="cropGestureHelp">拖曳框內移動，拖曳控制點縮放。可用方向鍵微調，按住 Shift 加快。</p>
+        </div>
+        <div class="transport">
+          <button id="playBtn" class="play" type="button" aria-label="播放" aria-pressed="false" title="播放" disabled>
+            <svg class="icon state-off" aria-hidden="true"><use href="#i-play"/></svg><svg class="icon state-on" aria-hidden="true"><use href="#i-pause"/></svg>
+          </button>
+          <span class="source-time-label">來源</span><span id="currentTime" class="time" aria-label="來源播放時間">00:00.00</span>
+          <input id="seekRange" type="range" min="0" max="1" step="0.01" value="0" aria-label="播放位置" disabled>
+          <span class="time total-time" id="durationLabel">00:00.00</span>
+        </div>
+      </section>
+
+      <section class="panel tools-panel" aria-labelledby="toolsHeading">
+        <header class="panel-head"><h2 id="toolsHeading"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>編輯工具</h2>
+          <button id="resetBtn" class="text-action" type="button" disabled>重設</button>
+        </header>
+        <div class="tool-tabs" role="radiogroup" aria-label="工具分類">
+          <label><input type="radio" id="tabPicture" name="toolTab" aria-controls="pictureTools" checked><span>畫面</span></label>
+          <label><input type="radio" id="tabSound" name="toolTab" aria-controls="soundTools"><span>聲音</span></label>
+          <label><input type="radio" id="tabText" name="toolTab" aria-controls="textTools"><span>字幕</span></label>
+          <label><input type="radio" id="tabOutput" name="toolTab" aria-controls="outputTools"><span>輸出</span></label>
+        </div>
+        <div class="tools-inner">
+        <section class="tool-page" id="pictureTools" aria-label="畫面工具">
+          <div class="tool-group">
+            <div class="group-title"><h3>旋轉畫面</h3><span id="rotationLabel" class="time">0°</span></div>
+            <div class="two-buttons">
+              <button type="button" id="rotateLeft" class="tool-btn" disabled><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>向左 90°</button>
+              <button type="button" id="rotateRight" class="tool-btn" disabled><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg>向右 90°</button>
+            </div>
+          </div>
+          <div class="tool-group">
+            <div class="group-title"><h3>翻轉畫面</h3></div>
+            <div class="two-buttons">
+              <button type="button" id="flipH" class="tool-btn" aria-pressed="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-horizontal"/></svg>水平翻轉</button>
+              <button type="button" id="flipV" class="tool-btn" aria-pressed="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-vertical"/></svg>垂直翻轉</button>
+            </div>
+          </div>
+          <div class="tool-group divided">
+            <div class="field-inline"><label for="cropRatio">畫面比例</label>
+              <select id="cropRatio" disabled><option value="original">原始比例</option><option value="free">自由比例</option><option value="16:9">16:9　橫式</option><option value="9:16">9:16　直式</option><option value="1:1">1:1　正方形</option><option value="4:3">4:3　橫式</option></select>
+            </div>
+            <button type="button" id="editCropBtn" class="tool-btn" aria-controls="cropEditorToolbar" disabled><svg class="icon" aria-hidden="true"><use href="#i-crop"/></svg>調整裁切框</button>
+            <div class="position-sliders">
+              <label for="cropX">左右取景</label><input type="range" id="cropX" min="0" max="1" step="0.01" value="0.5" disabled>
+              <label for="cropY">上下取景</label><input type="range" id="cropY" min="0" max="1" step="0.01" value="0.5" disabled>
+            </div>
+          </div>
+        </section>
+        <section class="tool-page" id="soundTools" aria-label="聲音工具">
+          <div class="tool-group">
+            <div class="group-title"><label for="volume">影片音量</label><output for="volume" id="volumeValue" class="time">100%</output></div>
+            <input type="range" id="volume" min="0" max="2" step="0.01" value="1" disabled>
+            <div class="range-scale" aria-hidden="true"><span>0%</span><span>100%</span><span>200%</span></div>
+          </div>
+          <div class="tool-group divided">
+            <div class="group-title"><h3>聲音淡入淡出</h3></div>
+            <div class="field-pair">
+              <div class="field-stack"><label for="fadeIn">片頭淡入（秒）</label><input class="time" id="fadeIn" type="number" value="0" min="0" step="0.1" disabled></div>
+              <div class="field-stack"><label for="fadeOut">片尾淡出（秒）</label><input class="time" id="fadeOut" type="number" value="0" min="0" step="0.1" disabled></div>
+            </div>
+          </div>
+          <div class="audio-group">
+            <button type="button" id="muteBtn" class="mute-button" aria-label="將影片靜音" aria-pressed="false" disabled>
+              <svg class="icon state-off" aria-hidden="true"><use href="#i-volume"/></svg><svg class="icon state-on" aria-hidden="true"><use href="#i-muted"/></svg>
+              <span>影片靜音</span><span class="switch" aria-hidden="true"></span>
+            </button>
+          </div>
+        </section>
+        <section class="tool-page" id="textTools" aria-label="字幕與標題工具">
+          <div class="field-inline"><label for="captionKind">文字類型</label>
+            <select id="captionKind" disabled><option value="subtitle">字幕（下方）</option><option value="title">標題（上方）</option></select>
+          </div>
+          <div class="field-stack caption-copy"><label for="captionText">顯示文字</label><textarea rows="2" id="captionText" placeholder="輸入要出現在影片中的文字" disabled></textarea></div>
+          <div class="field-pair caption-times">
+            <div class="field-stack"><label for="captionStart">成品起點</label><input class="time" id="captionStart" type="text" value="00:00.000" aria-describedby="captionTimingHint" disabled></div>
+            <div class="field-stack"><label for="captionEnd">成品終點</label><input class="time" id="captionEnd" type="text" value="00:00.000" aria-describedby="captionTimingHint" disabled></div>
+          </div>
+          <p class="tool-hint" id="captionTimingHint">起訖依剪輯後的成品計時，可輸入秒數或分:秒。</p>
+          <div class="caption-actions"><button type="button" class="tool-btn add-btn" id="addCaptionBtn" disabled>新增文字</button><button type="button" class="tool-btn" id="updateCaptionBtn" disabled>更新</button><button type="button" class="tool-btn" id="deleteCaptionBtn" disabled>刪除</button></div>
+          <div id="captionList" role="group" aria-label="已加入的字幕與標題"></div>
+        </section>
+        <section class="tool-page" id="outputTools" aria-label="輸出設定">
+          <div class="tool-group">
+            <div class="field-stack"><label for="resolution">匯出解析度</label>
+              <select id="resolution" disabled><option value="original">原始解析度</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option></select>
+            </div>
+          </div>
+          <div class="tool-group">
+            <div class="field-stack"><label for="quality">壓縮畫質</label>
+              <select id="quality" disabled><option value="high">高畫質</option><option value="standard">標準畫質</option><option value="compact">小檔案</option></select>
+            </div>
+          </div>
+          <div class="tool-group divided">
+            <button type="button" class="tool-btn preset-btn" id="compactPreset" disabled><svg class="icon" aria-hidden="true"><use href="#i-export"/></svg>套用 720p 小檔案設定</button>
+            <p class="tool-hint">適合傳送或分享，成品大小依片長與畫面內容而定。</p>
+          </div>
+        </section>
+        </div>
+      </section>
+
+      <section class="panel timeline-panel" aria-labelledby="timelineHeading">
+        <header class="panel-head"><h2 id="timelineHeading"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg>剪輯時間軸</h2>
+          <span class="selection-length"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>成品時間 <span class="time" id="outputTime">00:00.00</span><span aria-hidden="true">/</span><strong class="time" aria-label="成品總長" id="selectionDuration">00:00.00</strong></span>
+        </header>
+        <div class="timeline-inner">
+          <div class="timeline-toolbar">
+            <p class="timeline-hint" id="rangeHint">點選來源時間軸定位，在播放位置分割。拖曳把手可修剪所選片段。</p>
+            <div class="segment-actions"><button type="button" class="mark-button" id="splitBtn" disabled><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg>在此分割</button><button type="button" class="mark-button" id="deleteSegmentBtn" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>刪除片段</button></div>
+          </div>
+          <div class="timeline-scale" aria-hidden="true"><span id="tick0">00:00</span><span id="tick1">—</span><span id="tick2">—</span><span id="tick3">—</span><span id="tick4">—</span></div>
+          <div id="timelineTrack" class="timeline-track">
+            <div class="empty-rail"></div><div id="thumbnailStrip" aria-hidden="true"></div><div id="segmentRegions" aria-hidden="true"></div><div id="selectedRegion"></div><div id="playhead"></div>
+            <input type="range" id="startRange" class="trim-range" min="0" max="1" step="0.01" value="0" aria-label="剪輯起點" aria-describedby="rangeHint" disabled>
+            <input type="range" id="endRange" class="trim-range" min="0" max="1" step="0.01" value="1" aria-label="剪輯終點" aria-describedby="rangeHint" disabled>
+          </div>
+          <div class="time-fields">
+            <div class="time-field"><label for="startTime">起點</label><input id="startTime" class="time" type="text" value="00:00.00" placeholder="00:00.00" autocomplete="off" spellcheck="false" disabled>
+              <button class="mark-button" id="setStart" type="button" title="用目前播放位置設定起點" aria-label="用目前播放位置設定起點" disabled><svg class="icon" aria-hidden="true"><use href="#i-in"/></svg><span>設為起點</span></button>
+            </div>
+            <div class="time-field"><label for="endTime">終點</label><input id="endTime" class="time" type="text" value="00:00.00" placeholder="00:00.00" autocomplete="off" spellcheck="false" disabled>
+              <button class="mark-button" id="setEnd" type="button" title="用目前播放位置設定終點" aria-label="用目前播放位置設定終點" disabled><svg class="icon" aria-hidden="true"><use href="#i-out"/></svg><span>設為終點</span></button>
+            </div>
+          </div>
+          <div class="segment-library">
+            <h3><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>保留片段</h3>
+            <div id="segmentList" role="group" aria-label="選取要編輯的來源片段"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="exportDialog" aria-labelledby="exportTitle" aria-describedby="exportMessage">
+    <div class="dialog-body">
+      <div class="dialog-icon"><svg class="icon" aria-hidden="true"><use href="#i-export"/></svg></div>
+      <h2 id="exportTitle">匯出影片</h2>
+      <p id="exportMessage" role="status">正在準備匯出…</p>
+      <p id="savedPath" hidden></p>
+      <div id="exportProgressRow" class="progress-row" hidden><progress id="exportProgress" value="0" max="100" aria-label="匯出進度"></progress><span class="time" id="exportPercent">0%</span></div>
+      <div class="dialog-actions">
+        <button id="cancelExport" class="button secondary" type="button">取消匯出</button>
+        <button id="closeExport" class="button primary" type="button" hidden>返回剪輯</button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,13 @@
+FFmpeg 7.1 essentials build for Windows x86-64
+Copyright (c) 2000-2024 the FFmpeg developers and other contributors.
+
+This unmodified executable was packaged in imageio-ffmpeg version 0.6.0
+(imageio_ffmpeg-0.6.0-py3-none-win_amd64.whl) and built by Gyan Doshi.
+FFmpeg identifies this build as GNU GPL version 3 or later.
+The imageio-ffmpeg package has a separate BSD license.
+
+Package: https://pypi.org/project/imageio-ffmpeg/0.6.0/
+Windows builds and build sources: https://www.gyan.dev/ffmpeg/builds/
+FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/n7.1
+Build configuration: run ffmpeg.exe -buildconf
+Executable license: run ffmpeg.exe -L or see COPYING-GPL-3.txt
