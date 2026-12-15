@@ -16,6 +16,10 @@ INPUT_OPTIONS = [
     "-protocol_whitelist", "file",
     "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,flv,asf,ogg",
 ]
+IMAGE_OPTIONS = [
+    "-protocol_whitelist", "file",
+    "-format_whitelist", "png_pipe,jpeg_pipe,webp_pipe",
+]
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STREAM = re.compile(r"^\s*Stream #0:(\d+)(?:\[[^\]]*\])?(?:\([^)]*\))?: (\w+): (.*)$", re.M)
 VIDEO = re.compile(r",\s*([a-z][a-z0-9_]+)(?:\([^)]*\))?,\s*(\d+)x(\d+)\b")
@@ -134,6 +138,69 @@ def _run(options, cwd, duration, progress, cancel):
         return frames
 
 
+def _video_options(work, source, media, settings, offset, length):
+    """Prepare visible overlays on this cut, using the assembled movie's clock."""
+    main = [*INPUT_OPTIONS, "-i", str(source)]
+    stream = f"0:{media['video_stream']}"
+    filters, width, height = render.video_filters(media, settings)
+    graph = []
+    inputs = []
+    drawings = []
+    previous = "base"
+    input_index = 0
+    for layer in settings.get("shapes", []):
+        if layer["type"] not in ("image", "video"):
+            drawings.append(layer)
+            continue
+
+        start = max(0, layer["start"] - offset)
+        end = min(length, layer["end"] - offset)
+        if layer["type"] == "video":
+            end = min(end, layer["start"] + layer["media"]["duration"] - offset)
+        if end <= start or layer["opacity"] <= 0:
+            continue
+
+        input_index += 1
+        if layer["type"] == "video":
+            # A cut in the main source must not restart the inset video.
+            elapsed = max(0, offset - layer["start"])
+            inputs.extend(["-ss", f"{elapsed:.6f}", "-t", f"{end - start:.6f}", *INPUT_OPTIONS])
+            video_stream = layer["media"]["video_stream"]
+        else:
+            inputs.extend(IMAGE_OPTIONS)
+            video_stream = "v:0"
+        inputs.extend(["-i", str(layer["source"])])
+        foreground, blend = render.overlay_filters(
+            layer, width, height, start, end, full_range=media["pix_fmt"].startswith("yuvj"),
+        )
+        graph.append(f"[{input_index}:{video_stream}]{foreground}[layer{input_index}]")
+        graph.append(f"[{previous}][layer{input_index}]{blend}[mix{input_index}]")
+        previous = f"mix{input_index}"
+
+    captions = render.write_captions(
+        work / "captions.ass", settings.get("captions", []), offset, length, width, height, shapes=drawings,
+    )
+    subtitles = "subtitles=captions.ass:wrap_unicode=1"
+    if not inputs:
+        if captions:
+            filters.append(subtitles)
+        return [*main, "-map", stream, "-vf", ",".join(filters)]
+
+    # FFmpeg can copy the phone's display matrix to a complex graph's output
+    # after autorotation. Bake it into the pixels exactly once.
+    if media["rotation"] in (90, 180, 270):
+        main[:0] = [f"-display_rotation:{media['video_stream']}", "0"]
+        filters[:0] = render.ROTATIONS[media["rotation"]]
+    graph.insert(0, f"[{stream}]" + ",".join(filters) + "[base]")
+    if captions:
+        graph.append(f"[{previous}]{subtitles}[captioned]")
+        previous = "captioned"
+    # Keep filter expressions out of the Windows command line, which has a
+    # fixed length. Only trusted labels and numeric parameters enter the graph.
+    (work / "overlays.txt").write_text(";\n".join(graph), encoding="ascii")
+    return [*main, *inputs, "-/filter_complex", "overlays.txt", "-map", f"[{previous}]"]
+
+
 def encode(source, destination, settings, on_progress=None, cancel_event=None):
     """Render kept intervals and publish one finished MP4 atomically."""
     source = Path(source).resolve(strict=True)
@@ -144,7 +211,6 @@ def encode(source, destination, settings, on_progress=None, cancel_event=None):
     media = inspect_media(source)
     ranges = render.segments_for(settings, media["duration"])
     duration = sum(end - start for start, end in ranges)
-    base_filters, width, height = render.video_filters(media, settings)
     multi = len(ranges) > 1
     has_audio = media["has_audio"] and not settings.get("mute")
     proxy = settings.get("proxy", False)
@@ -163,12 +229,10 @@ def encode(source, destination, settings, on_progress=None, cancel_event=None):
         for index, (start, end) in enumerate(ranges):
             _check_cancel(cancel_event)
             length = end - start
-            filters = list(base_filters)
-            if render.write_captions(work / "captions.ass", settings.get("captions", []), offset, length, width, height):
-                filters.append("subtitles=captions.ass:wrap_unicode=1")
             options = [
-                "-ss", f"{start:.6f}", *INPUT_OPTIONS, "-i", str(source),
-                "-t", f"{length:.6f}", "-map", f"0:{media['video_stream']}", "-vf", ",".join(filters),
+                "-ss", f"{start:.6f}",
+                *_video_options(work, source, media, settings, offset, length),
+                "-t", f"{length:.6f}",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-fps_mode", "vfr", "-preset",
                 "ultrafast" if proxy else "veryfast", "-crf", "25" if proxy else crf,
             ]

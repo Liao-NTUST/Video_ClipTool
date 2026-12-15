@@ -16,12 +16,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import engine
+import join_clips
 import render
 import save_dialog
 
 
 APP_DIR = Path(__file__).resolve().parent
-ASSETS = {"index.html", "style.css", "editing.js", "crop-editor.js", "app.js", "favicon.svg"}
+ASSETS = {"index.html", "style.css", "editing.js", "crop-editor.js", "shape-canvas.js", "preview-zoom.js", "media-layers.js", "app.js", "favicon.svg"}
 CHUNK = 1024 * 1024
 
 
@@ -73,12 +74,42 @@ class Studio(ThreadingHTTPServer):
             self.shutdown()
             return
 
-    def clip(self, clip_id):
+    def clip(self, clip_id, kind="video"):
+        if not isinstance(clip_id, str):
+            raise RequestError(400, "素材識別碼無效。")
         with self.lock:
             clip = self.clips.get(clip_id)
-        if clip is None:
-            raise RequestError(404, "找不到這段影片，請重新匯入。")
+        if clip is None or (kind and clip.get("kind", "video") != kind):
+            raise RequestError(404, "找不到指定的素材，請重新匯入。")
         return clip
+
+    def register_media(self, source, name, image=False):
+        clip_id = source.parent.name
+        if image:
+            # The browser decodes still images (including EXIF orientation) to PNG.
+            with source.open("rb") as stream:
+                header = stream.read(24)
+            if len(header) != 24 or header[:16] != bytes.fromhex("89504e470d0a1a0a0000000d49484452"):
+                raise RequestError(400, "圖片格式無效，請重新選取圖片。")
+            width, height = int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
+            if not width or not height:
+                raise RequestError(400, "圖片尺寸無效。")
+            info = {"width": width, "height": height, "duration": 0, "has_audio": False}
+            mime = "image/png"
+        else:
+            info = engine.inspect_media(source)
+            mime = direct_preview(info)
+        kind = "image" if image else "video"
+        clip = {**info, "source": source, "name": name, "lock": threading.Lock(), "mime": mime, "kind": kind}
+        if not mime:
+            self.proxy(clip)
+        with self.lock:
+            self.clips[clip_id] = clip
+        return {
+            "id": clip_id, "name": name, "kind": kind, "duration": info["duration"],
+            "width": info["width"], "height": info["height"], "hasAudio": info["has_audio"],
+            "previewUrl": ("original/" if mime else "preview/") + clip_id,
+        }
 
     def proxy(self, clip):
         with clip["lock"]:
@@ -108,11 +139,37 @@ class Studio(ThreadingHTTPServer):
         finally:
             self.choosing_destination.release()
 
-    def start_job(self, clip, settings, target):
+    def join_media(self, clip, settings, sequence, progress, cancel):
+        directory = self.work / secrets.token_hex(12)
+        directory.mkdir()
+        try:
+            main = clip["source"]
+            unchanged = (settings["segments"] == [{"start": 0, "end": clip["duration"]}]
+                         and settings["crop"]["ratio"] == "original" and "rect" not in settings["crop"]
+                         and settings["volume"] == 1 and not any(settings[k] for k in
+                         ("rotation", "hflip", "vflip", "mute", "fadeIn", "fadeOut", "captions", "shapes")))
+            with tempfile.TemporaryDirectory(dir=directory) as scratch:
+                if not unchanged:
+                    main = Path(scratch) / "edited.mp4"
+                    engine.encode(clip["source"], main, {**settings, "resolution": "original", "quality": "high"},
+                                  lambda p: progress(p * .4), cancel)
+                destination = directory / "joined.mp4"
+                sources = [main if item is clip else item["source"] for item in sequence]
+                weight = 0 if unchanged else .4
+                join_clips.join_clips(sources, engine.inspect_media(main), destination,
+                                      lambda p: progress(weight + p * (1 - weight)), cancel)
+            if cancel.is_set() or self.stopping.is_set():
+                raise engine.EncodeCancelled()
+            return self.register_media(destination, Path(clip["name"]).stem[:130] + "_拼接.mp4")
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+
+    def start_job(self, clip, settings, target=None, sequence=None):
         job_id = secrets.token_hex(12)
         job = {
             "state": "running", "progress": 0.0, "cancel": threading.Event(),
-            "filename": target.path.name,
+            "filename": target.path.name if target else "拼接影片",
         }
 
         def progress(fraction):
@@ -122,6 +179,11 @@ class Studio(ThreadingHTTPServer):
         def render():
             with self.busy():
                 try:
+                    if sequence is not None:
+                        result = self.join_media(clip, settings, sequence, progress, job["cancel"])
+                        with self.lock:
+                            job.update(state="done", progress=1.0, media=result)
+                        return
                     # Encode on the destination drive so saving a large video is a rename.
                     with tempfile.TemporaryDirectory(prefix=".yingjian-", dir=target.path.parent) as scratch:
                         encoded = Path(scratch) / "video.mp4"
@@ -192,7 +254,53 @@ def enum_value(value, choices, label):
     return value
 
 
-def export_settings(data, duration):
+def shape_settings(record, duration, resolve=None):
+    shape = time_range(record, duration, "圖層顯示時間")
+    shape["type"] = enum_value(record.get("type"), ("rect", "ellipse", "triangle", "grid", "polygon", "image", "video"), "圖層類型")
+    if shape["type"] in ("image", "video"):
+        if not resolve:
+            raise RequestError(400, "無法讀取圖層素材。")
+        asset = resolve(record.get("assetId"), shape["type"])
+        shape.update(source=asset["source"], media=asset, assetId=record["assetId"])
+        if shape["type"] == "video":
+            shape["end"] = min(shape["end"], shape["start"] + asset["duration"])
+    color = record.get("fill", "#FFFFFF" if "assetId" in shape else None)
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise RequestError(400, "請為圖形選擇有效的顏色。")
+    shape["fill"] = color
+    shape["opacity"] = number(record.get("opacity", 1), "圖層不透明度", 0, 1)
+    shape["angle"] = number(record.get("angle", 0), "圖層旋轉角度", -math.inf, math.inf) % 360
+    for origin, size in (("x", "width"), ("y", "height")):
+        position = number(record.get(origin), "圖形位置", 0, 1)
+        extent = number(record.get(size), "圖形大小", 0, 1)
+        if extent <= 0 or position >= 1 or position + extent > 1 + 1e-9:
+            raise RequestError(400, "圖形必須位於畫面內，且寬高都要大於零。")
+        shape[origin] = position
+        shape[size] = min(extent, 1 - position)
+    if shape["type"] == "grid":
+        for key in ("rows", "cols"):
+            count = number(record.get(key, 3), "方格行列數", 2, 20)
+            if not count.is_integer():
+                raise RequestError(400, "方格的行列數必須是整數。")
+            shape[key] = int(count)
+    if shape["type"] == "polygon":
+        points = record.get("points")
+        if not isinstance(points, list) or len(points) < 3 or not all(isinstance(p, dict) for p in points):
+            raise RequestError(400, "自訂圖形至少需要三個頂點。")
+        shape["points"] = [
+            {axis: number(point.get(axis), "圖形頂點", 0, 1) for axis in ("x", "y")}
+            for point in points
+        ]
+        vertices = shape["points"]
+        first = vertices[0]
+        second = next((point for point in vertices if point != first), first)
+        dx, dy = second["x"] - first["x"], second["y"] - first["y"]
+        if not any(dx * (p["y"] - first["y"]) != dy * (p["x"] - first["x"]) for p in vertices):
+            raise RequestError(400, "自訂圖形至少需要三個不共線的頂點。")
+    return shape
+
+
+def export_settings(data, duration, resolve=None):
     source_ranges = data.get("segments", [data])
     if not isinstance(source_ranges, list) or not source_ranges:
         raise RequestError(400, "請至少保留一個影片片段。")
@@ -247,6 +355,10 @@ def export_settings(data, duration):
             raise RequestError(400, "同一類型的文字不能在相同時間重疊。")
         last_end[kind] = entry["end"]
     settings["captions"] = entries
+    shapes = data.get("shapes", [])
+    if not isinstance(shapes, list):
+        raise RequestError(400, "無法讀取圖形。")
+    settings["shapes"] = [shape_settings(shape, length, resolve) for shape in shapes]
     return settings
 
 
@@ -319,7 +431,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise RequestError(411, "讀不到檔案長度，請重新選擇影片。") from None
 
-    def import_clip(self):
+    def import_clip(self, image=False):
         studio = self.server
         size = self.content_length()
         if not size:
@@ -332,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
         directory = studio.work / clip_id
         directory.mkdir()
         try:
-            source = directory / "original"
+            source = directory / ("original.png" if image else "original")
             with source.open("xb") as target:
                 remaining = size
                 while remaining:
@@ -341,18 +453,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise RequestError(400, "影片匯入中斷，請重試。")
                     target.write(block)
                     remaining -= len(block)
-            info = engine.inspect_media(source)
-            clip = {**info, "source": source, "name": name, "lock": threading.Lock(), "mime": direct_preview(info)}
-            proxy = not clip["mime"]
-            if proxy:
-                studio.proxy(clip)
-            with studio.lock:
-                studio.clips[clip_id] = clip
-            return {
-                "id": clip_id, "name": name, "duration": info["duration"],
-                "width": info["width"], "height": info["height"], "hasAudio": info["has_audio"],
-                "previewUrl": ("preview/" if proxy else "original/") + clip_id,
-            }
+            return studio.register_media(source, name, image)
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             raise
@@ -383,9 +484,9 @@ class Handler(BaseHTTPRequestHandler):
                     studio.tabs.discard(tab_event[2])
                     studio.last_tab_closed = not studio.tabs
             return self.reply({"ok": True})
-        if not get and route == "api/import":
-            return self.reply(self.import_clip())
-        if not get and route == "api/export":
+        if not get and route in ("api/import", "api/image"):
+            return self.reply(self.import_clip(image=route == "api/image"))
+        if not get and route in ("api/export", "api/join"):
             length = self.content_length()
             if length > 4 * 1024 * 1024:
                 raise RequestError(400, "編輯設定超過可讀取的大小。")
@@ -396,7 +497,18 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, UnicodeError):
                 raise RequestError(400, "無法讀取編輯設定。") from None
             clip = studio.clip(data["id"])
-            result = studio.choose_export(clip, export_settings(data, clip["duration"]))
+            settings = export_settings(data, clip["duration"], studio.clip)
+            if route == "api/join":
+                order = data.get("order")
+                if not isinstance(order, list) or len(order) < 2 or order.count(data["id"]) != 1:
+                    raise RequestError(400, "請保留主影片並加入要拼接的影片。")
+                sequence = [studio.clip(key) for key in order]
+                with studio.lock:
+                    if studio.choosing_destination.locked() or any(job["state"] == "running" for job in studio.jobs.values()):
+                        raise RequestError(409, "已有影片正在處理，請稍候再試。")
+                    job_id = studio.start_job(clip, settings, sequence=sequence)
+                return self.reply({"job": job_id}, 202)
+            result = studio.choose_export(clip, settings)
             return self.reply(result, 202 if "job" in result else 200)
         match = re.fullmatch(r"api/preview/([a-f0-9]{24})", route)
         if not get and match:
@@ -405,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"previewUrl": "preview/" + match[1]})
         match = re.fullmatch(r"(original|preview)/([a-f0-9]{24})", route)
         if get and match:
-            clip = studio.clip(match[2])
+            clip = studio.clip(match[2], None if match[1] == "original" else "video")
             if match[1] == "original" and clip["mime"]:
                 return self.send_file(clip["source"], clip["mime"])
             if match[1] == "preview":
@@ -418,7 +530,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError(404, "找不到這次匯出，請重新匯出。")
                 if not get and job["state"] == "running":
                     job["cancel"].set()
-                public = {k: job[k] for k in ("state", "progress", "filename", "savedPath", "sizeBytes", "error") if k in job}
+                public = {k: job[k] for k in ("state", "progress", "filename", "savedPath", "sizeBytes", "error", "media") if k in job}
             return self.reply(public)
         raise RequestError(404, "找不到此項目。")
 

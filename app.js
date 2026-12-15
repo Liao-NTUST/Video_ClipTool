@@ -10,10 +10,13 @@
   const startInput = byId("startTime");
   const endInput = byId("endTime");
   const viewport = byId("cropViewport");
+  const colorPickerLayer = byId("colorPickerLayer");
+  const shapeTiming = byId("shapeTiming");
   const undoStack = [];
   const redoStack = [];
   let selectedSegment = 0;
   let selectedCaption = -1;
+  let selectedShape = -1;
   let pendingGesture = null;
   let dirtyCaption = false;
   let audioContext = null;
@@ -46,6 +49,10 @@
     return;
   }
 
+  const previewZoom = new PreviewZoom(byId, resizePreview, () => selectShape(-1));
+  const mediaLayers = new MediaLayers(byId("mediaLayers"), announce);
+  const joinQueue = new JoinQueue(byId, formatTime);
+
   const cropEditor = new CropEditor(byId, (crop) => {
     if (crop) {
       edit(() => { edits.crop = crop; });
@@ -55,6 +62,27 @@
       drawTime();
       refreshControls();
     }
+  });
+
+  const shapeCanvas = new ShapeCanvas(byId("shapeCanvas"), {
+    onSelect: selectShape,
+    onChange(index, shape, final) {
+      edit(() => { edits.shapes[index] = shape; }, "moveShape");
+      if (final) finishGesture();
+    },
+    onPolygon: addPolygon,
+    onDraft(count) {
+      byId("polygonHint").textContent = count < 3
+        ? "在畫面點選至少三個頂點（已選 " + count + " 點）"
+        : "已選 " + count + " 點，可點起點封閉圖形";
+      byId("undoPoint").disabled = count === 0;
+      byId("finishPolygon").disabled = count < 3;
+    },
+    onCancel() {
+      refreshControls();
+      announce("已取消繪製。");
+    },
+    onError(message) { announce(message, true); },
   });
 
   byId("editCropBtn").addEventListener("click", () => {
@@ -106,8 +134,17 @@
     return data;
   }
 
+  function editingPreview() {
+    return cropEditor.active || shapeCanvas.drawing || !colorPickerLayer.hidden;
+  }
+
   function refreshControls() {
-    const busy = importing || Boolean(activeExport) || cropEditor.active;
+    const busy = importing || Boolean(activeExport) || editingPreview();
+    previewZoom.setEnabled(playable && !busy, Boolean(source) && !cropEditor.active);
+    for (const id of ["joinInput", "addJoinBtn", "moreJoinBtn", "applyJoin", "cancelJoin"]) {
+      byId(id).disabled = !source || busy;
+    }
+    joinQueue.update(outputDuration, busy);
     for (const id of mediaControls) byId(id).disabled = !source || busy;
     for (const id of ["playBtn", "seekRange", "setStart", "setEnd", "splitBtn", "editCropBtn"]) {
       byId(id).disabled ||= !playable;
@@ -131,16 +168,26 @@
     byId("importBtn").disabled = busy;
     byId("emptyImportBtn").disabled = busy;
     byId("fileInput").disabled = busy;
-    for (const tab of document.querySelectorAll('input[name="toolTab"]')) tab.disabled = cropEditor.active;
+    for (const tab of document.querySelectorAll('input[name="toolTab"]')) tab.disabled = editingPreview();
+    for (const control of document.querySelectorAll("#shapeTools :is(button, input, select), #shapeTiming :is(button, input)")) {
+      control.disabled = busy || !source || !playable;
+    }
+    byId("duplicateShape").disabled ||= selectedShape < 0;
+    byId("deleteShape").disabled ||= selectedShape < 0;
+    byId("pickShapeColor").disabled ||= selectedShape < 0 || video.readyState < 2;
+    shapeTiming.hidden = !byId("tabShapes").checked || selectedShape < 0 || shapeCanvas.drawing;
+    if (!shapeTiming.hidden) drawShapePlayhead(Editing.outputTime(edits.segments, video.currentTime));
+    byId("polygonTools").hidden = !shapeCanvas.drawing;
+    if (edits) drawShapes();
     dropZone.setAttribute("aria-busy", String(importing));
   }
 
   function snapshot() {
-    return { json: JSON.stringify(edits), selectedSegment, selectedCaption };
+    return { source, position: video.currentTime, json: JSON.stringify(edits), selectedSegment, selectedCaption, selectedShape, outputDuration };
   }
 
   function record(before) {
-    if (before.json === JSON.stringify(edits)) return;
+    if (before.source === source && before.json === JSON.stringify(edits)) return;
     undoStack.push(before);
     if (undoStack.length > 100) undoStack.shift();
     redoStack.length = 0;
@@ -164,8 +211,14 @@
       edits = JSON.parse(before.json);
       selectedSegment = before.selectedSegment;
       selectedCaption = before.selectedCaption;
+      selectedShape = before.selectedShape;
     }
     action();
+    if (gesture === "moveShape" || gesture === "shapeAngleRange") {
+      renderShapeAngle(edits.shapes[selectedShape]);
+      drawShapes();
+      return;
+    }
     if (!gesture) record(before);
     renderEdits();
   }
@@ -177,9 +230,14 @@
     video.pause();
     to.push(snapshot());
     const saved = from.pop();
+    if (saved.source !== source) {
+      applySource(saved.source, true);
+      video.currentTime = saved.position;
+    }
     edits = JSON.parse(saved.json);
     selectedSegment = saved.selectedSegment;
     selectedCaption = saved.selectedCaption;
+    selectedShape = saved.selectedShape;
     dirtyCaption = false;
     renderEdits();
     fillCaptionForm();
@@ -197,9 +255,7 @@
     const geometry = previewGeometry();
     const { width, height } = geometry;
     const box = cropEditor.active ? { x: 0, y: 0, width, height } : geometry.box;
-    const scale = Math.min(frame.clientWidth / box.width, frame.clientHeight / box.height);
-    viewport.style.width = box.width * scale + "px";
-    viewport.style.height = box.height * scale + "px";
+    const scale = previewZoom.layout(box, cropEditor.active);
     video.style.width = source.width * scale + "px";
     video.style.height = source.height * scale + "px";
     video.style.left = (width / 2 - box.x) * scale + "px";
@@ -237,10 +293,12 @@
     if (!edits) return;
     const output = Editing.outputTime(edits.segments, now);
     byId("outputTime").textContent = formatTime(output);
+    if (!shapeTiming.hidden) drawShapePlayhead(output);
     const gain = Editing.gainAt(edits, output, outputDuration);
     if (gainNode) gainNode.gain.value = gain;
     else video.volume = Math.min(1, gain);
     const inFilm = Editing.containing(edits.segments, now) !== -1;
+    drawShapes(now, output, inFilm);
     for (const [kind, id] of [["title", "titleOverlay"], ["subtitle", "subtitleOverlay"]]) {
       const cue = !cropEditor.active && inFilm && edits.captions.find((item) => item.kind === kind && item.start <= output && output < item.end);
       const overlay = byId(id);
@@ -293,8 +351,17 @@
 
   function fitTimeline() {
     const selected = edits.captions[selectedCaption];
+    const shape = edits.shapes[selectedShape];
+    const previousLength = pendingGesture?.before.outputDuration ?? outputDuration;
+    const nextLength = Editing.duration(edits.segments);
+    for (const item of edits.shapes) {
+      if (item.start === 0 && item.end === previousLength) {
+        item.end = item.type === "video" ? Math.min(nextLength, mediaLayers.assets.get(item.assetId).duration) : nextLength;
+      }
+    }
     Editing.fitToDuration(edits);
     selectedCaption = edits.captions.indexOf(selected);
+    selectedShape = edits.shapes.indexOf(shape);
   }
 
   function setEdge(edge, value, fromText = false, gesture = null) {
@@ -356,6 +423,7 @@
     byId("resolution").value = edits.resolution;
     byId("quality").value = edits.quality;
     drawCaptionList();
+    renderShapeProperties();
     refreshControls();
   }
 
@@ -395,7 +463,7 @@
   byId("deleteSegmentBtn").addEventListener("click", () => {
     if (edits.segments.length < 2) return;
     video.pause();
-    const previousCount = edits.captions.length;
+    const previousCount = edits.captions.length + edits.shapes.length;
     edit(() => {
       edits.segments.splice(selectedSegment, 1);
       selectedSegment = Math.min(selectedSegment, edits.segments.length - 1);
@@ -404,8 +472,8 @@
     seekTo(edits.segments[selectedSegment].start);
     dirtyCaption = false;
     fillCaptionForm();
-    announce(previousCount > edits.captions.length
-      ? "已刪除片段與超出成品長度的文字，可按復原還原。" : "已刪除片段，其餘片段會依序接合。");
+    announce(previousCount > edits.captions.length + edits.shapes.length
+      ? "已移除片段與超出成品長度的標註，可按復原還原。" : "已刪除片段，其餘片段會依序接合。");
   });
 
   byId("undoBtn").addEventListener("click", () => history(undoStack, redoStack));
@@ -457,6 +525,410 @@
   byId("compactPreset").addEventListener("click", () => {
     edit(() => { edits.resolution = "720p"; edits.quality = "compact"; });
     announce("已套用 720p 小檔案匯出設定。");
+  });
+
+  const shapeNames = { rect: "方形", ellipse: "圓形", triangle: "三角形", grid: "格線", polygon: "自訂多邊形", image: "圖片", video: "子影片" };
+  const shapeList = byId("shapeList");
+  const shapePicker = byId("shapeFill");
+  const shapeOpacity = byId("shapeOpacity");
+  const shapeAngle = byId("shapeAngle");
+  const shapeAngleRange = byId("shapeAngleRange");
+  const shapeSwatches = byId("shapeSwatches").querySelectorAll("button");
+
+  function drawShapes(now = video.currentTime, output = Editing.outputTime(edits.segments, now),
+                      inFilm = Editing.containing(edits.segments, now) >= 0) {
+    const interactive = byId("tabShapes").checked && video.paused && playable &&
+      !importing && !activeExport && !cropEditor.active && colorPickerLayer.hidden;
+    const time = inFilm ? output : -1;
+    mediaLayers.update(edits.shapes, time, !video.paused && !video.seeking && !video.ended);
+    shapeCanvas.update(edits.shapes, selectedShape, time, interactive);
+  }
+
+  function drawShapePlayhead(output) {
+    byId("shapePlayTime").textContent = formatTime(output, 3);
+    byId("shapePlayhead").style.left = 100 * output / outputDuration + "%";
+  }
+
+  function renderShapeAngle(shape) {
+    const angle = shape.angle ?? 0;
+    shapeAngle.value = angle;
+    shapeAngleRange.value = angle;
+    shapeAngleRange.setAttribute("aria-valuetext", angle + "°");
+  }
+
+  function renderShapeProperties() {
+    const shapes = edits.shapes;
+    const shape = shapes[selectedShape];
+    byId("shapeLayers").hidden = shapes.length === 0;
+    byId("shapeProperties").hidden = !shape;
+    byId("shapeHint").textContent = !shape
+      ? "選擇圖片、影片或圖形疊在主畫面上。要前後接續播放，請用時間軸的「拼接影片」。"
+      : shape.type === "polygon"
+        ? "拖曳旋轉把手調整角度，雙擊多邊形可移動頂點。"
+        : "拖曳圖形移動，拉動邊角縮放。拖曳旋轉把手時按住 Shift，可每次轉 15°。";
+    const labels = shapes.map((item, i) => (i + 1) + " · " + shapeNames[item.type]);
+    if (shapeList.options.length !== labels.length + 1 ||
+        labels.some((label, i) => shapeList.options[i + 1].text !== label)) {
+      shapeList.replaceChildren(new Option("選擇圖層", "-1"),
+        ...labels.map((label, i) => new Option(label, String(i))));
+    }
+    shapeList.value = String(selectedShape);
+    if (!shape) return;
+    const asset = mediaLayers.assets.get(shape.assetId);
+    byId("assetProperties").hidden = !asset;
+    byId("shapeColorLabel").parentElement.hidden = Boolean(asset);
+    byId("shapeSwatches").hidden = Boolean(asset);
+    byId("shapeFullTime").textContent = shape.type === "video" ? "用完整片長" : "套用整支影片";
+    if (asset) {
+      byId("assetName").textContent = byId("assetName").title = asset.name;
+      byId("assetInfo").textContent = asset.width + " × " + asset.height +
+        (shape.type === "video" ? " · " + formatTime(asset.duration) + " · 靜音" : "");
+      byId("shapeHint").textContent = shape.type === "video"
+        ? "子影片從出現時間開始播放一次，保留主影片聲音。拖曳可移動、縮放和旋轉。"
+        : "拖曳圖片可移動、縮放和旋轉。在預覽下方設定出現與消失時間。";
+    }
+    const grid = shape.type === "grid";
+    byId("shapeColorLabel").textContent = grid ? "線色" : "填色";
+    byId("gridDimensions").hidden = !grid;
+    if (grid) {
+      byId("shapeRows").value = shape.rows;
+      byId("shapeCols").value = shape.cols;
+    }
+    shapePicker.value = shape.fill;
+    byId("shapeHex").textContent = shape.fill.toUpperCase();
+    for (const button of shapeSwatches) {
+      button.setAttribute("aria-pressed", String(button.dataset.fill === shape.fill.toUpperCase()));
+    }
+    shapeOpacity.value = Math.round(shape.opacity * 100);
+    byId("shapeOpacityLabel").textContent = shapeOpacity.value + "%";
+    renderShapeAngle(shape);
+    byId("shapeTimeName").textContent = labels[selectedShape];
+    byId("shapeTimeColor").style.backgroundColor = shape.fill;
+    byId("shapeTotalTime").textContent = formatTime(outputDuration, 3);
+    const interval = byId("shapeInterval");
+    interval.style.left = 100 * shape.start / outputDuration + "%";
+    interval.style.right = 100 * (1 - shape.end / outputDuration) + "%";
+    for (const [id, time] of [["shapeStart", shape.start], ["shapeEnd", shape.end]]) {
+      const handle = byId(id + "Range");
+      const formatted = formatTime(time, 3);
+      byId(id).value = formatted;
+      handle.max = String(outputDuration);
+      handle.value = String(time);
+      handle.setAttribute("aria-valuetext", formatted);
+    }
+  }
+
+  function revealShape(shape) {
+    video.pause();
+    const time = Editing.outputTime(edits.segments, video.currentTime);
+    if (!shapeCanvas.visible(shape, time) || Editing.containing(edits.segments, video.currentTime) < 0) {
+      seekTo(Editing.sourceTime(edits.segments, shape.start));
+    }
+  }
+
+  function selectShape(index) {
+    finishGesture();
+    selectedShape = index;
+    if (index >= 0) revealShape(edits.shapes[index]);
+    renderShapeProperties();
+    refreshControls();
+  }
+
+  function insertShape(shape) {
+    const index = edits.shapes.length;
+    edit(() => {
+      edits.shapes.push(shape);
+      selectedShape = index;
+    });
+    revealShape(shape);
+    byId("shapeCanvas").focus({ preventScroll: true });
+  }
+
+  function createShape(type, geometry) {
+    const colors = ["#FFB15D", "#6CB4FF", "#4ED5AC", "#FF6459"];
+    return {
+      type, ...geometry, fill: type === "grid" ? "#FFFFFF" : colors[edits.shapes.length % colors.length],
+      opacity: 1, angle: 0, start: 0, end: outputDuration,
+    };
+  }
+
+  function fitAsset(asset, centerX = .5, centerY = .5, maxWidth = .48, maxHeight = .48) {
+    const { box } = previewGeometry();
+    const scale = Math.min(maxWidth * box.width / asset.width, maxHeight * box.height / asset.height);
+    const width = asset.width * scale / box.width, height = asset.height * scale / box.height;
+    return { width, height, x: clamp(centerX - width / 2, 0, 1 - width), y: clamp(centerY - height / 2, 0, 1 - height) };
+  }
+
+  function insertAsset(asset) {
+    mediaLayers.assets.set(asset.id, asset);
+    const layer = createShape(asset.kind, fitAsset(asset));
+    layer.assetId = asset.id;
+    layer.fill = asset.kind === "image" ? "#6CB4FF" : "#4ED5AC";
+    const now = Editing.outputTime(edits.segments, video.currentTime);
+    layer.start = now < outputDuration - .001 ? now : 0;
+    if (asset.kind === "video") layer.end = Math.min(outputDuration, layer.start + asset.duration);
+    insertShape(layer);
+    if (window.matchMedia("(max-width: 700px)").matches) {
+      frame.closest(".preview-panel").scrollIntoView({ block: "start" });
+    }
+    announce("已插入「" + asset.name + "」。可在預覽中拖曳調整位置與大小。");
+  }
+
+  byId("restoreAspect").addEventListener("click", () => {
+    const layer = edits.shapes[selectedShape];
+    const asset = mediaLayers.assets.get(layer.assetId);
+    setShapeStyle(fitAsset(asset, layer.x + layer.width / 2, layer.y + layer.height / 2, layer.width, layer.height));
+  });
+
+  function addPolygon(points) {
+    const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    const width = Math.max(...xs) - x, height = Math.max(...ys) - y;
+    insertShape(createShape("polygon", {
+      x, y, width, height,
+      points: points.map((p) => ({ x: (p.x - x) / width, y: (p.y - y) / height })),
+    }));
+  }
+
+  for (const tab of document.querySelectorAll('input[name="toolTab"]')) {
+    tab.addEventListener("change", () => {
+      finishGesture();
+      byId("shapeTools").parentElement.scrollTop = 0;
+      if (byId("tabShapes").checked) video.pause();
+      refreshControls();
+    });
+  }
+  for (const button of document.querySelectorAll(".shape-palette button")) {
+    button.addEventListener("click", () => {
+      video.pause();
+      finishGesture();
+      const type = button.dataset.shape;
+      if (Editing.containing(edits.segments, video.currentTime) < 0) seekTo(edits.segments[0].start);
+      if (type === "polygon") {
+        drawShapes();
+        shapeCanvas.startPolygon();
+        refreshControls();
+      } else {
+        const { box } = previewGeometry();
+        const side = Math.min(box.width, box.height) * 0.32;
+        const grid = type === "grid";
+        const width = grid ? 0.72 : side / box.width;
+        const height = grid ? 0.72 : side / box.height;
+        const offset = (edits.shapes.length % 4) * 0.045;
+        const shape = createShape(type, {
+          x: (1 - width) / 2 + offset, y: (1 - height) / 2 + offset, width, height,
+        });
+        if (grid) Object.assign(shape, { rows: 3, cols: 3 });
+        insertShape(shape);
+      }
+      if (window.matchMedia("(max-width: 700px)").matches) {
+        frame.closest(".preview-panel").scrollIntoView({ block: "start" });
+      }
+    });
+  }
+  byId("finishPolygon").addEventListener("click", () => shapeCanvas.endPolygon());
+  byId("undoPoint").addEventListener("click", () => shapeCanvas.undoPoint());
+  byId("cancelPolygon").addEventListener("click", () => shapeCanvas.cancelPolygon());
+  shapeList.addEventListener("change", () => selectShape(Number(shapeList.value)));
+  byId("deleteShape").addEventListener("click", () => {
+    video.pause();
+    edit(() => {
+      edits.shapes.splice(selectedShape, 1);
+      selectedShape = Math.min(selectedShape, edits.shapes.length - 1);
+    });
+  });
+  byId("duplicateShape").addEventListener("click", () => {
+    const { x, y, width, height, ...shape } = edits.shapes[selectedShape];
+    const shift = (position, size) => position + size + 0.045 <= 1 ? position + 0.045 : Math.max(0, position - 0.045);
+    insertShape({ ...shape, width, height, x: shift(x, width), y: shift(y, height) });
+  });
+
+  function setShapeStyle(changes, gesture) {
+    revealShape(edits.shapes[selectedShape]);
+    edit(() => Object.assign(edits.shapes[selectedShape], changes), gesture);
+  }
+
+  function setColorPicking(active) {
+    if (active) {
+      finishGesture();
+      video.pause();
+      byId("sampleSwatch").style.backgroundColor = "transparent";
+      byId("sampleHex").textContent = "—";
+    }
+    colorPickerLayer.hidden = !active;
+    byId("colorPickerTools").hidden = !active;
+    refreshControls();
+    const target = byId(active ? "cancelColorPicker" : "pickShapeColor");
+    target.focus({ preventScroll: true });
+    if (active) frame.closest(".preview-panel").scrollIntoView({ block: "nearest" });
+  }
+
+  const pixel = document.createElement("canvas");
+  pixel.width = pixel.height = 1;
+  const sampler = pixel.getContext("2d", { willReadFrequently: true });
+
+  function sampleVideoColor(clientX, clientY) {
+    if (video.seeking || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+    // The video box extends beyond the crop viewport. Use its full transformed
+    // bounds, then undo the CSS flips and rotation in reverse order.
+    const rect = video.getBoundingClientRect();
+    const sideways = edits.rotation % 180 !== 0;
+    const w = sideways ? video.videoHeight : video.videoWidth;
+    const h = sideways ? video.videoWidth : video.videoHeight;
+    const scale = Math.min(rect.width / w, rect.height / h);
+    if (!scale) return null;
+    let u = (clientX - rect.left - rect.width / 2) / (w * scale) + 0.5;
+    let v = (clientY - rect.top - rect.height / 2) / (h * scale) + 0.5;
+    if (edits.hflip) u = 1 - u;
+    if (edits.vflip) v = 1 - v;
+    if (edits.rotation === 90) [u, v] = [v, 1 - u];
+    else if (edits.rotation === 180) [u, v] = [1 - u, 1 - v];
+    else if (edits.rotation === 270) [u, v] = [1 - v, u];
+    const x = clamp(Math.floor(u * video.videoWidth), 0, video.videoWidth - 1);
+    const y = clamp(Math.floor(v * video.videoHeight), 0, video.videoHeight - 1);
+    sampler.drawImage(video, x, y, 1, 1, 0, 0, 1, 1);
+    const [r, g, b] = sampler.getImageData(0, 0, 1, 1).data;
+    return "#" + [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("").toUpperCase();
+  }
+
+  function pickColor(event) {
+    if (colorPickerLayer.hidden) return;
+    let fill;
+    try {
+      fill = sampleVideoColor(event.clientX, event.clientY);
+    } catch {
+      setColorPicking(false);
+      announce("無法讀取影片顏色，請改用自訂顏色。", true);
+      return;
+    }
+    if (!fill) {
+      if (event.type === "click") announce("正在載入畫面，請稍候再點一次。");
+      return;
+    }
+    byId("sampleSwatch").style.backgroundColor = fill;
+    byId("sampleHex").textContent = fill;
+    if (event.type === "click") {
+      setColorPicking(false);
+      setShapeStyle({ fill });
+      announce("已套用影片顏色 " + fill + "。");
+    }
+  }
+
+  byId("pickShapeColor").addEventListener("click", () => setColorPicking(true));
+  byId("cancelColorPicker").addEventListener("click", () => setColorPicking(false));
+  colorPickerLayer.addEventListener("pointermove", pickColor);
+  colorPickerLayer.addEventListener("click", pickColor);
+
+  for (const swatch of shapeSwatches) {
+    swatch.style.backgroundColor = swatch.dataset.fill;
+    swatch.addEventListener("click", () => setShapeStyle({ fill: swatch.dataset.fill }));
+  }
+  for (const field of [shapePicker, shapeOpacity]) {
+    field.addEventListener("input", () => {
+      const changes = field === shapePicker ? { fill: field.value } : { opacity: field.valueAsNumber / 100 };
+      setShapeStyle(changes, field.id);
+    });
+    field.addEventListener("change", finishGesture);
+    field.addEventListener("blur", finishGesture);
+  }
+  function rotateShape(value, gesture = null) {
+    if (!Number.isFinite(value)) {
+      renderShapeAngle(edits.shapes[selectedShape]);
+      announce("請輸入有效的旋轉角度。", true);
+      return;
+    }
+    setShapeStyle({ angle: Editing.normalizeAngle(value) }, gesture);
+  }
+  for (const [id, delta] of [["shapeRotateLeft", -90], ["shapeRotateRight", 90]]) {
+    byId(id).addEventListener("click", () => rotateShape((edits.shapes[selectedShape].angle ?? 0) + delta));
+  }
+  byId("shapeAngleReset").addEventListener("click", () => rotateShape(0));
+  shapeAngle.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") renderShapeAngle(edits.shapes[selectedShape]);
+    if (event.key === "Enter" || event.key === "Escape") shapeAngle.blur();
+  });
+  shapeAngle.addEventListener("change", () => rotateShape(shapeAngle.valueAsNumber));
+  shapeAngleRange.addEventListener("input", () => rotateShape(shapeAngleRange.valueAsNumber, shapeAngleRange.id));
+  shapeAngleRange.addEventListener("change", finishGesture);
+  shapeAngleRange.addEventListener("blur", finishGesture);
+
+  for (const [id, key] of [["shapeRows", "rows"], ["shapeCols", "cols"]]) {
+    byId(id).addEventListener("change", (event) => {
+      const value = event.target.valueAsNumber;
+      if (!Number.isInteger(value) || value < 2 || value > 20) {
+        announce("格線的行列數請輸入 2 到 20 的整數。", true);
+        renderShapeProperties();
+        return;
+      }
+      setShapeStyle({ [key]: value });
+    });
+  }
+  function setShapeEdge(edge, time, gesture = null, atPlayhead = false) {
+    const shape = edits.shapes[selectedShape];
+    const start = edge === "start";
+    const isVideo = shape.type === "video";
+    const lastStart = isVideo ? outputDuration : shape.end;
+    if (gesture) {
+      // Keep the two handles ordered without moving the other endpoint.
+      time = start ? Math.min(time, Math.max(0, lastStart - 0.001))
+        : Math.max(time, Math.min(outputDuration, shape.start + 0.001));
+    }
+    if (!start && Math.abs(time - outputDuration) < 0.00051) time = outputDuration;
+    if (!(time >= 0 && time <= outputDuration && (start ? time < lastStart - 1e-7 : time > shape.start + 1e-7))) {
+      renderShapeProperties();
+      announce("請使用成品範圍內的時間，出現時間須早於消失時間。", true);
+      return;
+    }
+    video.pause();
+    edit(() => {
+      const item = edits.shapes[selectedShape];
+      if (isVideo) {
+        const duration = mediaLayers.assets.get(item.assetId).duration;
+        if (start) {
+          const length = item.end >= outputDuration - 1e-7 ? duration : item.end - item.start;
+          item.end = Math.min(time + length, outputDuration);
+        } else if (time > item.start + duration) {
+          time = item.start + duration;
+          announce("消失時間已限制在子影片的片尾。");
+        }
+      }
+      item[edge] = time;
+    }, gesture);
+    if (atPlayhead) {
+      announce("已將圖層" + (start ? "出現" : "消失") + "時間設為 " + formatTime(time, 3) + "。");
+    } else {
+      // The end is exclusive. Preview just inside the visible interval.
+      const position = start ? time : Math.max(shape.start, time - 0.001);
+      seekTo(Editing.sourceTime(edits.segments, position));
+    }
+  }
+
+  for (const [edge, suffix] of [["start", "Start"], ["end", "End"]]) {
+    const field = byId("shape" + suffix);
+    const handle = byId(field.id + "Range");
+    field.addEventListener("keydown", (event) => { if (event.key === "Enter") field.blur(); });
+    field.addEventListener("change", () => setShapeEdge(edge, readTime(field.value)));
+    handle.addEventListener("input", () => setShapeEdge(edge, handle.valueAsNumber, handle.id));
+    handle.addEventListener("change", finishGesture);
+    handle.addEventListener("blur", finishGesture);
+    byId("shapeSet" + suffix).addEventListener("click", () => {
+      video.pause();
+      setShapeEdge(edge, Editing.outputTime(edits.segments, video.currentTime), null, true);
+    });
+  }
+  byId("shapeTimeTrack").addEventListener("pointerdown", (event) => {
+    if (event.target.closest("input") || byId("shapeStartRange").disabled || event.button !== 0) return;
+    const rail = byId("shapeInterval").parentElement.getBoundingClientRect();
+    const time = clamp((event.clientX - rail.left) / rail.width, 0, 1) * outputDuration;
+    scrub(Editing.sourceTime(edits.segments, time));
+  });
+  byId("shapeFullTime").addEventListener("click", () => {
+    const item = edits.shapes[selectedShape];
+    if (item.type === "video") {
+      const duration = mediaLayers.assets.get(item.assetId).duration;
+      const start = Math.min(item.start, Math.max(0, outputDuration - duration));
+      setShapeStyle({ start, end: Math.min(outputDuration, start + duration) });
+    } else setShapeStyle({ start: 0, end: outputDuration });
   });
 
   function drawCaptionList() {
@@ -545,7 +1017,9 @@
     announce("已刪除文字。");
   });
 
-  function applySource(media) {
+  function applySource(media, preserveHistory = false) {
+    previewZoom.reset();
+    joinQueue.clear();
     previewRequest?.abort();
     previewRequest = null;
     triedPreviewProxy = false;
@@ -554,9 +1028,13 @@
     source = media;
     playable = false;
     edits = Editing.create(media.duration);
-    undoStack.length = redoStack.length = 0;
+    if (!preserveHistory) {
+      undoStack.length = redoStack.length = 0;
+      mediaLayers.assets.clear();
+    }
     selectedSegment = 0;
     selectedCaption = -1;
+    selectedShape = -1;
     dirtyCaption = false;
     pendingGesture = null;
     byId("emptyState").hidden = true;
@@ -580,22 +1058,65 @@
     fillCaptionForm();
   }
 
+  async function uploadMedia(file, image = false) {
+    if (!file.size) throw new Error("這個檔案是空的，請重新選擇素材。");
+    const body = image ? await MediaLayers.png(file) : file;
+    const media = await request(image ? "api/image" : "api/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(file.name) },
+      body
+    });
+    if (!media.id || !media.previewUrl || !media.width || !media.height || (!image && !(media.duration > 0))) {
+      throw new Error("無法取得素材資訊，請重新選擇檔案。");
+    }
+    return media;
+  }
+
+  async function addMedia(input, kind) {
+    const files = [...input.files];
+    input.value = "";
+    if (!files.length || !source || importing || activeExport || editingPreview()) return;
+    finishGesture();
+    video.pause();
+    importing = true;
+    refreshControls();
+    try {
+      const clips = [];
+      for (const file of files) {
+        announce("正在匯入「" + file.name + "」 " + (clips.length + 1) + " / " + files.length);
+        clips.push(await uploadMedia(file, kind === "image"));
+      }
+      importing = false;
+      if (kind === "join") {
+        joinQueue.add(source, clips, outputDuration);
+        announce("請確認播放順序，按「套用拼接」即可繼續剪輯。");
+      } else {
+        insertAsset(clips[0]);
+      }
+    } catch (error) {
+      announce(error.message, true);
+    } finally {
+      importing = false;
+      refreshControls();
+    }
+  }
+
+  for (const [button, inputId, kind] of [["insertImage", "imageLayerInput", "image"],
+    ["insertVideo", "videoLayerInput", "video"], ["addJoinBtn", "joinInput", "join"]]) {
+    const input = byId(inputId);
+    byId(button).addEventListener("click", () => input.click());
+    input.addEventListener("change", () => addMedia(input, kind));
+  }
+  byId("moreJoinBtn").addEventListener("click", () => byId("joinInput").click());
+
   async function importFile(file) {
-    if (!file || importing || activeExport || cropEditor.active) return;
+    if (!file || importing || activeExport || editingPreview()) return;
     importing = true;
     video.pause();
     refreshControls();
     announce("正在準備「" + file.name + "」的預覽…");
     try {
-      if (!file.size) throw new Error("這個檔案是空的，請重新選擇影片。");
-      const media = await request("api/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(file.name) },
-        body: file
-      });
-      if (!(media.duration > 0) || !media.id || !media.previewUrl) {
-        throw new Error("無法取得影片資訊，請重新選擇影片。");
-      }
+      const media = await uploadMedia(file);
       applySource(media);
       announce("已匯入「" + media.name + "」。");
     } catch (error) {
@@ -619,7 +1140,7 @@
     if (!isFileDrag(event)) return;
     event.preventDefault();
     dragDepth++;
-    if (!importing && !activeExport && !cropEditor.active) dropZone.classList.add("dragging");
+    if (!importing && !activeExport && !editingPreview()) dropZone.classList.add("dragging");
   });
   dropZone.addEventListener("dragleave", () => {
     dragDepth = Math.max(0, dragDepth - 1);
@@ -628,7 +1149,7 @@
   dropZone.addEventListener("dragover", (event) => {
     if (!isFileDrag(event)) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = importing || activeExport || cropEditor.active ? "none" : "copy";
+    event.dataTransfer.dropEffect = importing || activeExport || editingPreview() ? "none" : "copy";
   });
   dropZone.addEventListener("drop", (event) => {
     event.preventDefault();
@@ -650,6 +1171,8 @@
     if (!source) return;
     playable = false;
     if (cropEditor.active) cropEditor.close(false);
+    if (shapeCanvas.drawing) shapeCanvas.cancelPolygon();
+    if (!colorPickerLayer.hidden) setColorPicking(false);
     refreshControls();
     if (!triedPreviewProxy) {
       triedPreviewProxy = true;
@@ -751,7 +1274,7 @@
     }
     try {
       await connectAudio();
-      if (cropEditor.active || activeExport || importing) return;
+      if (editingPreview() || activeExport || importing) return;
       await video.play();
     } catch (error) {
       if (error.name !== "AbortError") announce("預覽無法播放，請再試一次。", true);
@@ -810,7 +1333,12 @@
     scrub(clamp(source.duration * (event.clientX - bounds.left) / bounds.width, 0, source.duration));
   });
   document.addEventListener("keydown", (event) => {
-    if (cropEditor.active || event.defaultPrevented) return;
+    if (!colorPickerLayer.hidden && event.key === "Escape") {
+      event.preventDefault();
+      setColorPicking(false);
+      return;
+    }
+    if (editingPreview() || event.defaultPrevented) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !dialog.open &&
         !event.target.closest("textarea,input[type=text],input[type=number],[contenteditable=true]")) {
       const key = event.key.toLowerCase();
@@ -867,6 +1395,7 @@
       edits = Editing.create(source.duration);
       selectedSegment = 0;
       selectedCaption = -1;
+      selectedShape = -1;
     });
     dirtyCaption = false;
     seekTo(0);
@@ -907,6 +1436,20 @@
       failures = 0;
       showProgress(data.progress);
       if (data.state === "done") {
+        if (task.join) {
+          if (!data.media?.previewUrl) throw new Error("無法載入拼接後的影片。");
+          const before = snapshot();
+          const { resolution, quality } = edits;
+          activeExport = null;
+          applySource(data.media, true);
+          Object.assign(edits, { resolution, quality });
+          record(before);
+          renderEdits();
+          dialog.close();
+          frame.closest(".preview-panel").scrollIntoView({ block: "nearest" });
+          announce("拼接完成，可繼續剪輯或匯出。按「復原」可回到拼接前。");
+          return;
+        }
         const savedPath = byId("savedPath");
         savedPath.textContent = data.savedPath || data.filename || task.filename;
         savedPath.hidden = !savedPath.textContent;
@@ -919,18 +1462,24 @@
         return;
       }
       if (data.state === "cancelled") {
-        finishExport("已取消匯出", "可返回工作區繼續編輯。");
+        finishExport(task.join ? "已取消拼接" : "已取消匯出", "可返回工作區繼續編輯。");
         return;
       }
       if (data.state === "error") throw new Error(data.error || "無法完成影片編碼。");
       await delay(450);
     }
   }
-  byId("exportBtn").addEventListener("click", async () => {
+  async function processMovie(join) {
     if (!source || importing || activeExport) return;
+    if (!join && joinQueue.items.length) {
+      announce("還有待拼接的影片。請先套用拼接，或取消拼接後匯出主影片。");
+      byId("joinPanel").scrollIntoView({ block: "center" });
+      byId("applyJoin").focus({ preventScroll: true });
+      return;
+    }
     finishGesture();
     video.pause();
-    const task = { job: null };
+    const task = { job: null, join };
     activeExport = task;
     refreshControls();
     byId("savedPath").textContent = "";
@@ -940,14 +1489,15 @@
     byId("cancelExport").hidden = true;
     byId("cancelExport").disabled = true;
     showProgress(0);
-    exportMessage("選擇儲存位置", "請在 Windows 的另存新檔視窗選擇資料夾，並確認或修改檔名。若看不到視窗，可按 Alt + Tab 切換。");
+    if (join) exportMessage("準備拼接", "正在準備影片與目前的編輯內容…");
+    else exportMessage("選擇儲存位置", "請在 Windows 的另存新檔視窗選擇資料夾，並確認或修改檔名。若看不到視窗，可按 Alt + Tab 切換。");
     if (!dialog.open) dialog.showModal();
     try {
-      const result = await request("api/export", {
+      const result = await request(join ? "api/join" : "api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          id: source.id, start: edits.segments[0].start,
+          id: source.id, order: join ? joinQueue.items.map(item => item.id) : undefined, start: edits.segments[0].start,
           end: edits.segments[edits.segments.length - 1].end, ...edits
         })
       });
@@ -962,22 +1512,26 @@
       if (!result.job) throw new Error("本機服務無法建立匯出工作。");
       task.job = result.job;
       task.filename = result.filename || "";
-      exportMessage("正在匯出影片", task.filename ? "正在製作「" + task.filename + "」。" : "正在本機將選取片段轉成 MP4。");
+      if (join) exportMessage("正在拼接影片", "正在合併 " + joinQueue.items.length + " 段影片，完成後會自動載入預覽。");
+      else exportMessage("正在匯出影片", task.filename ? "正在製作「" + task.filename + "」。" : "正在本機將選取片段轉成 MP4。");
+      byId("cancelExport").textContent = join ? "取消拼接" : "取消匯出";
       byId("exportProgressRow").hidden = false;
       byId("cancelExport").hidden = false;
       byId("cancelExport").disabled = false;
       await pollExport(task);
     } catch (error) {
-      finishExport("匯出失敗", error.message);
+      finishExport(join ? "拼接失敗" : "匯出失敗", error.message);
     }
-  });
+  }
+  byId("exportBtn").addEventListener("click", () => processMovie(false));
+  byId("applyJoin").addEventListener("click", () => processMovie(true));
   byId("cancelExport").addEventListener("click", async () => {
     const task = activeExport;
     if (!task?.job) return;
     byId("cancelExport").disabled = true;
     try {
       await request("api/jobs/" + encodeURIComponent(task.job) + "/cancel", { method: "POST" });
-      if (activeExport === task) exportMessage("正在取消匯出", "正在結束這次編碼。");
+      if (activeExport === task) exportMessage(task.join ? "正在取消拼接" : "正在取消匯出", "正在結束這次編碼。");
     } catch (error) {
       if (activeExport !== task) return;
       byId("cancelExport").disabled = false;

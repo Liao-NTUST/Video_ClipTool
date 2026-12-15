@@ -9,6 +9,9 @@
   <link rel="stylesheet" href="style.css">
   <script src="editing.js" defer></script>
   <script src="crop-editor.js" defer></script>
+  <script src="shape-canvas.js" defer></script>
+  <script src="preview-zoom.js" defer></script>
+  <script src="media-layers.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -66,14 +69,35 @@
       <section class="panel preview-panel" aria-labelledby="previewHeading">
         <header class="panel-head">
           <h2 id="previewHeading"><span class="preview-heading-normal"><svg class="icon" aria-hidden="true"><use href="#i-preview"/></svg>影片預覽</span><span class="preview-heading-crop"><svg class="icon" aria-hidden="true"><use href="#i-crop"/></svg>調整裁切框</span></h2>
+          <div id="previewZoom" role="group" aria-label="預覽縮放與拖移" hidden>
+            <div class="zoom-steps">
+              <button id="zoomOut" type="button" aria-label="縮小預覽" title="縮小預覽"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+              <select id="zoomLevel" class="time" aria-label="預覽比例" title="可在預覽區用滾輪縮放，100% 為符合視窗">
+                <option value="25">25%</option><option value="50">50%</option><option value="75">75%</option>
+                <option value="100" selected>100%</option><option value="125">125%</option><option value="150">150%</option>
+                <option value="200">200%</option><option value="250">250%</option><option value="300">300%</option>
+                <option value="400">400%</option><option value="600">600%</option><option value="800">800%</option>
+              </select>
+              <button id="zoomIn" type="button" aria-label="放大預覽" title="放大預覽"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+            </div>
+            <button type="button" id="panPreview" aria-pressed="false" title="放大後可直接拖曳畫面，開啟拖移模式也能從圖形上拖曳">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 12V6.5a1.5 1.5 0 0 1 3 0V11 4a1.5 1.5 0 0 1 3 0v7-8a1.5 1.5 0 0 1 3 0v8-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v5a8 8 0 0 1-8 8h-1a7 7 0 0 1-5.5-2.7l-4-5a1.7 1.7 0 0 1 2.5-2.3l2 2"/></svg>拖移
+            </button>
+            <button type="button" id="zoomFit" title="重設縮放並置中">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/><rect x="7" y="8" width="10" height="8" rx="1"/></svg>符合視窗
+            </button>
+          </div>
           <div class="media-info"><strong id="fileName">尚未匯入影片</strong><span id="sourceInfo">來源影片</span></div>
         </header>
         <div id="dropZone">
           <div id="videoFrame">
             <div id="cropViewport">
               <video id="video" playsinline preload="auto" aria-label="編輯預覽" hidden></video>
+              <div id="mediaLayers" aria-hidden="true"></div>
+              <svg id="shapeCanvas" tabindex="-1" aria-label="圖層編輯區" xmlns="http://www.w3.org/2000/svg"></svg>
               <div id="titleOverlay" class="video-text" aria-hidden="true" hidden></div>
               <div id="subtitleOverlay" class="video-text" aria-hidden="true" hidden></div>
+              <div id="colorPickerLayer" hidden></div>
               <div id="cropEditorLayer" hidden>
                 <div id="cropSelection" role="group" tabindex="0" aria-label="裁切範圍，方向鍵移動" aria-describedby="cropGestureHelp">
                   <button type="button" class="crop-handle" data-handle="nw" aria-label="調整左上角"></button>
@@ -112,6 +136,19 @@
           </div>
           <p id="cropGestureHelp">拖曳框內移動，拖曳控制點縮放。可用方向鍵微調，按住 Shift 加快。</p>
         </div>
+        <div id="polygonTools" hidden>
+          <span id="polygonHint" role="status">在畫面點選至少三個頂點</span>
+          <div>
+            <button type="button" id="undoPoint" class="text-action">退回一點</button>
+            <button type="button" id="cancelPolygon" class="button secondary">取消</button>
+            <button type="button" id="finishPolygon" class="button primary">完成圖形</button>
+          </div>
+        </div>
+        <div id="colorPickerTools" hidden>
+          <span>點選影片取色</span>
+          <span class="color-readout time"><i id="sampleSwatch"></i><span id="sampleHex">—</span></span>
+          <button type="button" id="cancelColorPicker" class="button secondary" aria-keyshortcuts="Escape">取消取色</button>
+        </div>
         <div class="transport">
           <button id="playBtn" class="play" type="button" aria-label="播放" aria-pressed="false" title="播放" disabled>
             <svg class="icon state-off" aria-hidden="true"><use href="#i-play"/></svg><svg class="icon state-on" aria-hidden="true"><use href="#i-pause"/></svg>
@@ -120,6 +157,28 @@
           <input id="seekRange" type="range" min="0" max="1" step="0.01" value="0" aria-label="播放位置" disabled>
           <span class="time total-time" id="durationLabel">00:00.00</span>
         </div>
+        <section id="shapeTiming" aria-label="圖層顯示時間" hidden>
+          <div class="shape-timing-head">
+            <h3><i id="shapeTimeColor"></i><span id="shapeTimeName"></span>顯示時間</h3>
+            <span class="selection-length">成品時間 <span class="time" id="shapePlayTime"></span> / <span class="time" id="shapeTotalTime"></span></span>
+            <button type="button" class="text-action" id="shapeFullTime">套用整支影片</button>
+          </div>
+          <div id="shapeTimeTrack" title="點選定位，拖曳兩端調整圖層顯示時間">
+            <div class="shape-time-rail"><div id="shapeInterval"></div><div id="shapePlayhead"></div></div>
+            <input type="range" id="shapeStartRange" class="trim-range" min="0" max="1" step="0.001" value="0" aria-label="圖層出現時間">
+            <input type="range" id="shapeEndRange" class="trim-range" min="0" max="1" step="0.001" value="1" aria-label="圖層消失時間">
+          </div>
+          <div class="shape-time-fields">
+            <div class="time-field">
+              <label for="shapeStart">出現</label><input type="text" class="time" id="shapeStart" spellcheck="false" autocomplete="off">
+              <button type="button" class="mark-button" id="shapeSetStart" title="用目前成品時間設定出現時間"><svg class="icon" aria-hidden="true"><use href="#i-in"/></svg>從這裡出現</button>
+            </div>
+            <div class="time-field">
+              <label for="shapeEnd">消失</label><input type="text" class="time" id="shapeEnd" spellcheck="false" autocomplete="off">
+              <button type="button" class="mark-button" id="shapeSetEnd" title="用目前成品時間設定消失時間"><svg class="icon" aria-hidden="true"><use href="#i-out"/></svg>在這裡消失</button>
+            </div>
+          </div>
+        </section>
       </section>
 
       <section class="panel tools-panel" aria-labelledby="toolsHeading">
@@ -128,6 +187,7 @@
         </header>
         <div class="tool-tabs" role="radiogroup" aria-label="工具分類">
           <label><input type="radio" id="tabPicture" name="toolTab" aria-controls="pictureTools" checked><span>畫面</span></label>
+          <label title="插入圖片、影片或圖形"><input type="radio" id="tabShapes" name="toolTab" aria-controls="shapeTools"><span>圖層</span></label>
           <label><input type="radio" id="tabSound" name="toolTab" aria-controls="soundTools"><span>聲音</span></label>
           <label><input type="radio" id="tabText" name="toolTab" aria-controls="textTools"><span>字幕</span></label>
           <label><input type="radio" id="tabOutput" name="toolTab" aria-controls="outputTools"><span>輸出</span></label>
@@ -156,6 +216,73 @@
             <div class="position-sliders">
               <label for="cropX">左右取景</label><input type="range" id="cropX" min="0" max="1" step="0.01" value="0.5" disabled>
               <label for="cropY">上下取景</label><input type="range" id="cropY" min="0" max="1" step="0.01" value="0.5" disabled>
+            </div>
+          </div>
+        </section>
+        <section class="tool-page" id="shapeTools" aria-label="圖層工具">
+          <div class="group-title"><h3>疊加素材</h3></div>
+          <div class="two-buttons layer-insert">
+            <input type="file" id="imageLayerInput" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+            <input type="file" id="videoLayerInput" accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v,.mts,.m2ts,.wmv,.mpg,.mpeg,.ts,.3gp,.flv,.ogv" hidden>
+            <button type="button" id="insertImage" class="tool-btn" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.6"/><path d="m3 17 5-4 3 3 5-6 5 6"/></svg>插入圖片</button>
+            <button type="button" id="insertVideo" class="tool-btn" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="8" height="6" rx="1"/><path d="M6 7v4m-2-2h4"/></svg>插入影片</button>
+          </div>
+          <div class="group-title"><h3>新增圖形</h3></div>
+          <div class="shape-palette">
+            <button type="button" data-shape="rect" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1"/></svg>方形</button>
+            <button type="button" data-shape="ellipse" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/></svg>圓形</button>
+            <button type="button" data-shape="triangle" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 21H2Z"/></svg>三角形</button>
+            <button type="button" data-shape="grid" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/></svg>格線</button>
+            <button type="button" data-shape="polygon" title="逐點繪製多邊形" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7 14 3l7 10-5 8-5-7-8 3z"/><circle cx="14" cy="3" r="1.8" fill="currentColor"/></svg>自訂</button>
+          </div>
+          <p class="tool-hint" id="shapeHint">點選圖形加入畫面，或選「自訂」逐點畫出多邊形。</p>
+          <div id="shapeLayers" hidden>
+            <select id="shapeList" aria-label="選擇圖層"></select>
+            <button class="tool-btn" id="duplicateShape" type="button">複製</button>
+            <button class="tool-btn" id="deleteShape" type="button">刪除</button>
+          </div>
+          <div id="shapeProperties" hidden>
+            <div id="assetProperties" hidden>
+              <div><strong id="assetName"></strong><span id="assetInfo"></span></div>
+              <button type="button" id="restoreAspect" class="text-action">還原比例</button>
+            </div>
+            <div class="shape-colors">
+              <label id="shapeColorLabel" for="shapeFill">填色</label>
+              <input type="color" id="shapeFill" value="#ffb15d" title="自訂顏色">
+              <output for="shapeFill" class="time" id="shapeHex"></output>
+              <button type="button" class="tool-btn" id="pickShapeColor" aria-controls="colorPickerTools" title="從影片畫面選取顏色">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6 3-3a2.83 2.83 0 0 1 4 4l-3 3m-6-6 8 8m-7-7L4 14l-1 7 7-1 9-9M5 15l4 4"/></svg>影片取色
+              </button>
+            </div>
+            <div id="shapeSwatches" role="group" aria-label="常用顏色">
+                <button type="button" data-fill="#FFFFFF" aria-label="白色"></button>
+                <button type="button" data-fill="#11151C" aria-label="黑色"></button>
+                <button type="button" data-fill="#FF6459" aria-label="紅色"></button>
+                <button type="button" data-fill="#FFB15D" aria-label="橘色"></button>
+                <button type="button" data-fill="#4ED5AC" aria-label="綠色"></button>
+                <button type="button" data-fill="#6CB4FF" aria-label="藍色"></button>
+            </div>
+            <div class="shape-opacity">
+              <label for="shapeOpacity">不透明度</label>
+              <input id="shapeOpacity" type="range" min="0" max="100" step="1" value="100">
+              <output class="time" for="shapeOpacity" id="shapeOpacityLabel">100%</output>
+            </div>
+            <div class="shape-rotation" role="group" aria-label="旋轉所選圖層">
+              <div class="shape-angle-actions">
+                <label for="shapeAngle">旋轉</label>
+                <button class="tool-btn" type="button" id="shapeRotateLeft" title="圖層向左旋轉 90°" aria-label="圖層向左旋轉 90°"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>90°</button>
+                <button class="tool-btn" type="button" id="shapeRotateRight" title="圖層向右旋轉 90°" aria-label="圖層向右旋轉 90°"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg>90°</button>
+                <div class="angle-input">
+                  <input type="number" class="time" id="shapeAngle" step="0.1" value="0" aria-label="圖層旋轉角度" title="順時針為正，逆時針為負">
+                  <span aria-hidden="true">°</span>
+                </div>
+                <button type="button" class="text-action" id="shapeAngleReset" title="重設圖層角度為 0°">歸零</button>
+              </div>
+              <input type="range" id="shapeAngleRange" min="0" max="359.9" step="0.1" value="0" aria-label="旋轉圖層" title="拖曳調整角度">
+            </div>
+            <div class="field-pair" id="gridDimensions" hidden>
+              <div class="field-stack"><label for="shapeRows">列數（橫排）</label><input type="number" id="shapeRows" min="2" max="20" step="1"></div>
+              <div class="field-stack"><label for="shapeCols">欄數（直排）</label><input type="number" id="shapeCols" min="2" max="20" step="1"></div>
             </div>
           </div>
         </section>
@@ -218,8 +345,22 @@
         <div class="timeline-inner">
           <div class="timeline-toolbar">
             <p class="timeline-hint" id="rangeHint">點選來源時間軸定位，在播放位置分割。拖曳把手可修剪所選片段。</p>
-            <div class="segment-actions"><button type="button" class="mark-button" id="splitBtn" disabled><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg>在此分割</button><button type="button" class="mark-button" id="deleteSegmentBtn" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>刪除片段</button></div>
+            <div class="segment-actions">
+              <input type="file" id="joinInput" multiple accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v,.mts,.m2ts,.wmv,.mpg,.mpeg,.ts,.3gp,.flv,.ogv" hidden>
+              <button type="button" class="mark-button" id="addJoinBtn" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="7" height="14" rx="1.5"/><rect x="15" y="5" width="7" height="14" rx="1.5"/><path d="M7 12h10m-4-4 4 4-4 4"/></svg>拼接影片</button>
+              <button type="button" class="mark-button" id="splitBtn" disabled><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg>在此分割</button>
+              <button type="button" class="mark-button" id="deleteSegmentBtn" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>刪除片段</button>
+            </div>
           </div>
+          <section id="joinPanel" aria-label="影片拼接順序" hidden>
+            <div class="join-header"><h3>拼接順序</h3><span class="time" id="joinDuration"></span><button class="text-action" id="moreJoinBtn" type="button">＋ 加入影片</button></div>
+            <ol id="joinList"></ol>
+            <div class="join-footer">
+              <p>主影片會保留目前的剪輯與圖層。其他影片等比例置中，空白處補黑邊。拼接後可繼續剪輯，或按「復原」回到拼接前。</p>
+              <button type="button" id="cancelJoin" class="button secondary">取消</button>
+              <button type="button" id="applyJoin" class="button primary">套用拼接</button>
+            </div>
+          </section>
           <div class="timeline-scale" aria-hidden="true"><span id="tick0">00:00</span><span id="tick1">—</span><span id="tick2">—</span><span id="tick3">—</span><span id="tick4">—</span></div>
           <div id="timelineTrack" class="timeline-track">
             <div class="empty-rail"></div><div id="thumbnailStrip" aria-hidden="true"></div><div id="segmentRegions" aria-hidden="true"></div><div id="selectedRegion"></div><div id="playhead"></div>

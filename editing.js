@@ -3,11 +3,15 @@
 const Editing = (() => {
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
+  function normalizeAngle(value) {
+    return ((Math.round((value % 360) * 10) + 3600) % 3600) / 10;
+  }
+
   function create(duration) {
     return {
       segments: [{ start: 0, end: duration }], rotation: 0, hflip: false, vflip: false,
       crop: { ratio: "original", x: 0.5, y: 0.5 }, mute: false, volume: 1,
-      fadeIn: 0, fadeOut: 0, captions: [], resolution: "original", quality: "high",
+      fadeIn: 0, fadeOut: 0, captions: [], shapes: [], resolution: "original", quality: "high",
     };
   }
 
@@ -28,7 +32,8 @@ const Editing = (() => {
   function sourceTime(segments, output) {
     for (const part of segments) {
       const length = part.end - part.start;
-      if (output < length) return part.start + Math.max(0, output);
+      // An exact cut belongs to the next clip, even after decimal subtraction.
+      if (output < length - 1e-7) return part.start + Math.max(0, output);
       output -= length;
     }
     return segments[segments.length - 1].end;
@@ -42,8 +47,10 @@ const Editing = (() => {
     const length = duration(edits.segments);
     edits.fadeIn = Math.min(edits.fadeIn, length);
     edits.fadeOut = Math.min(edits.fadeOut, length);
-    edits.captions = edits.captions.filter((cue) => cue.start < length - 1e-7);
-    for (const cue of edits.captions) cue.end = Math.min(cue.end, length);
+    for (const key of ["captions", "shapes"]) {
+      edits[key] = edits[key].filter((cue) => cue.start < length - 1e-7);
+      for (const cue of edits[key]) cue.end = Math.min(cue.end, length);
+    }
   }
 
   function gainAt(edits, position, length) {
@@ -117,5 +124,5 @@ const Editing = (() => {
     };
   }
 
-  return { create, duration, outputTime, sourceTime, containing, fitToDuration, gainAt, cropBox, cropRect, cropPixels, framedCrop, fitCrop };
+  return { create, duration, outputTime, sourceTime, containing, fitToDuration, gainAt, cropBox, cropRect, cropPixels, framedCrop, fitCrop, normalizeAngle };
 })();
